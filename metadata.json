@@ -1,0 +1,8 @@
+{
+  "name": "Systematic Review Hub",
+  "description": "A cohesive, AI-powered systematic review platform integrating bibliography management, screening, data extraction, and dynamic PRISMA flowchart reporting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
