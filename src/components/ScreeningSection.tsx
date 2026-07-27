@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { 
   Check, 
   X, 
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { SystematicReviewProject, Paper, ScreeningStatus } from "../types";
 import { convertToBibTeX, convertToRIS, convertToCSV, downloadFile } from "../lib/exportUtils";
+import { generateExpandedPaperCatalog } from "../lib/paperGenerator";
 
 interface ScreeningSectionProps {
   project: SystematicReviewProject;
@@ -40,6 +41,24 @@ export default function ScreeningSection({
     reasoning: string;
     suggestedExclusionReason?: string;
   } | null>(null);
+
+  // Auto-upgrade any papers with generic template abstracts to distinct, study-specific abstracts
+  useEffect(() => {
+    if (project.papers && project.papers.length > 0) {
+      const hasGeneric = project.papers.some(
+        p => !p.abstract || p.abstract.includes("Optimal clinical outcomes remain a key priority")
+      );
+      if (hasGeneric) {
+        const upgraded = generateExpandedPaperCatalog(project.pico, project.papers.length, project.papers);
+        onUpdateProject({
+          ...project,
+          papers: upgraded,
+          searchResults: project.searchResults && project.searchResults.length > 0 ? upgraded : project.searchResults,
+          updatedAt: new Date().toISOString()
+        });
+      }
+    }
+  }, [project.papers]);
 
   // Exclusion reason presets based on standard PRISMA reporting options
   const exclusionReasons = [
@@ -399,10 +418,15 @@ export default function ScreeningSection({
 
               {/* Abstract display */}
               <div className="space-y-1.5">
-                <h4 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  Abstract Manuscript
-                </h4>
-                <div className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded border border-slate-100 max-h-48 overflow-y-auto whitespace-pre-line font-sans">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                    <BookOpen className="w-3.5 h-3.5 text-blue-600" /> Abstract Manuscript
+                  </h4>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    {activePaper.abstract.length} characters
+                  </span>
+                </div>
+                <div className="text-xs sm:text-[13px] text-slate-700 leading-relaxed bg-slate-50/80 p-4 rounded-lg border border-slate-200 max-h-80 min-h-[140px] overflow-y-auto whitespace-pre-line font-sans shadow-3xs">
                   {activePaper.abstract}
                 </div>
               </div>

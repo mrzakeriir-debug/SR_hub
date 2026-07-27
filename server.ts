@@ -141,7 +141,7 @@ app.post("/api/ai/screen", async (req, res) => {
 Respond strictly in JSON according to the requested schema.`;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+        model: "gemini-2.5-flash",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -271,7 +271,7 @@ Respond strictly in JSON according to the requested schema structure. Make sure 
       });
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+        model: "gemini-2.5-flash",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -404,7 +404,7 @@ ${Array.isArray(databases) ? databases.filter((d: any) => d.checked).map((d: any
 Respond strictly in JSON format according to the requested schema.`;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+        model: "gemini-2.5-flash",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -565,7 +565,7 @@ ${extractedSummary || "No aggregated characteristics provided yet."}
 Format your output in clean, academic-standard markdown with appropriate headers (e.g. ##, ###). Do NOT output conversational text, write only the section manuscript draft directly.`;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+        model: "gemini-2.5-flash",
         contents: prompt,
       });
 
