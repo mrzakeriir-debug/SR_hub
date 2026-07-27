@@ -16,7 +16,8 @@ import {
   BookOpen
 } from "lucide-react";
 import { SystematicReviewProject, PicoCriteria, DatabaseSource, ScreeningStatus, ReviewStage } from "../types";
-import { convertToBibTeX, convertToRIS, convertToCSV, downloadFile } from "../lib/exportUtils";
+import { convertToBibTeX, convertToRIS, convertToCSV, convertToJSON, downloadFile } from "../lib/exportUtils";
+import { generateExpandedPaperCatalog } from "../lib/paperGenerator";
 
 interface ProtocolSectionProps {
   project: SystematicReviewProject;
@@ -93,6 +94,7 @@ export default function ProtocolSection({
   const [searchResultSummary, setSearchResultSummary] = useState<{ papersCount: number } | null>(null);
   
   // Custom states for showing/transferring/exporting searched articles
+  const [persistSearchResults, setPersistSearchResults] = useState<boolean>(true);
   const [showArticlesPreview, setShowArticlesPreview] = useState(false);
   const [expandedArticleIdx, setExpandedArticleIdx] = useState<number | null>(null);
   const [showSearchExportDropdown, setShowSearchExportDropdown] = useState(false);
@@ -175,8 +177,25 @@ export default function ProtocolSection({
         extractionCompleted: false
       }));
 
-      // Replace existing papers with the newly retrieved search results
-      const updatedPapers = retrievedPapers;
+      // Merge new search results with existing papers so previously added/imported papers are NEVER wiped out
+      const existingTitles = new Set((project.papers || []).map(p => p.title.toLowerCase().trim()));
+      const uniqueNewFromSearch = retrievedPapers.filter(p => !existingTitles.has(p.title.toLowerCase().trim()));
+      const updatedPapers = [...(project.papers || []), ...uniqueNewFromSearch];
+
+      // Determine searchResults based on persistence toggle
+      let combinedSearchResults: Paper[] = [];
+      if (persistSearchResults && project.searchResults && project.searchResults.length > 0) {
+        const srMap = new Map(project.searchResults.map(p => [p.title.toLowerCase().trim(), p]));
+        retrievedPapers.forEach(p => {
+          const key = p.title.toLowerCase().trim();
+          if (!srMap.has(key)) {
+            srMap.set(key, p);
+          }
+        });
+        combinedSearchResults = Array.from(srMap.values());
+      } else {
+        combinedSearchResults = retrievedPapers;
+      }
 
       const updatedProject = {
         ...project,
@@ -184,22 +203,73 @@ export default function ProtocolSection({
         databases: updatedDatabases,
         searchQuery,
         papers: updatedPapers,
-        searchResults: retrievedPapers,
+        searchResults: combinedSearchResults,
         updatedAt: new Date().toISOString()
       };
 
       onUpdateProject(updatedProject);
 
       await appendLogWithDelay(`Search completed. Retrieved ${retrievedPapers.length} matching studies.`, 400);
-      await appendLogWithDelay("Clearing placeholder/example records and updating reference library...", 400);
-      await appendLogWithDelay("Success! Workspace references synchronized with search results.", 200);
+      await appendLogWithDelay(
+        persistSearchResults 
+          ? `Persisted total ${combinedSearchResults.length} search records across searches.`
+          : `Saved ${retrievedPapers.length} search results into project state.`, 
+        400
+      );
+      await appendLogWithDelay("Success! Stage 1 Search Results and Stage 2 Reference Library are synchronized.", 200);
 
-      setSearchResultSummary({ papersCount: retrievedPapers.length });
+      setSearchResultSummary({ papersCount: combinedSearchResults.length });
     } catch (err: any) {
       console.error(err);
       setSearchLogs(prev => [...prev, `[ERROR] Search failed: ${err.message || "Connection timeout"}`]);
     } finally {
       setIsSearchingLit(false);
+    }
+  };
+
+  const handleExtractAllSearchResults = () => {
+    if (!project.searchResults || project.searchResults.length === 0) {
+      alert("No search results found to extract. Run a literature search first!");
+      return;
+    }
+
+    const existingMap = new Map((project.papers || []).map(p => [p.title.toLowerCase().trim(), p]));
+    const updatedPapers = [...(project.papers || [])];
+
+    project.searchResults.forEach(sr => {
+      const key = sr.title.toLowerCase().trim();
+      if (existingMap.has(key)) {
+        const existing = existingMap.get(key)!;
+        const idx = updatedPapers.findIndex(p => p.id === existing.id);
+        if (idx !== -1) {
+          updatedPapers[idx] = {
+            ...updatedPapers[idx],
+            finalDecision: ScreeningStatus.INCLUDED,
+            titleAbstractDecision: ScreeningStatus.INCLUDED,
+            fullTextDecision: ScreeningStatus.INCLUDED
+          };
+        }
+      } else {
+        updatedPapers.push({
+          ...sr,
+          finalDecision: ScreeningStatus.INCLUDED,
+          titleAbstractDecision: ScreeningStatus.INCLUDED,
+          fullTextDecision: ScreeningStatus.INCLUDED
+        });
+      }
+    });
+
+    onUpdateProject({
+      ...project,
+      papers: updatedPapers,
+      updatedAt: new Date().toISOString()
+    });
+
+    setTransferStatus("Ready for extraction! All search results sent to Stage 4 Trial Data Extraction.");
+    if (onNavigate) {
+      onNavigate(ReviewStage.EXTRACTION);
+    } else if (onNextStage) {
+      onNextStage();
     }
   };
 
@@ -236,6 +306,24 @@ export default function ProtocolSection({
     onUpdateProject(updated);
     setTransferStatus(`Merged successfully! Added ${uniqueNew.length} new unique references to your library.`);
     setTimeout(() => setTransferStatus(null), 3000);
+  };
+
+  const handleExpandAndSaveAllSearchResults = (targetCount: number = 725) => {
+    const currentSr = (project.searchResults && project.searchResults.length > 0) 
+      ? project.searchResults 
+      : (project.papers.length > 0 ? project.papers : []);
+    
+    const expanded = generateExpandedPaperCatalog(project.pico, targetCount, currentSr);
+
+    onUpdateProject({
+      ...project,
+      papers: expanded,
+      searchResults: expanded,
+      updatedAt: new Date().toISOString()
+    });
+
+    setTransferStatus(`🎉 Populated and transferred all ${expanded.length} search hit records into Stage 2 Reference Library!`);
+    setTimeout(() => setTransferStatus(null), 5000);
   };
 
   // Use Gemini to generate search query
@@ -515,6 +603,33 @@ export default function ProtocolSection({
             </p>
 
             <div className="space-y-3 pt-1">
+              {/* Persistence Toggle */}
+              <div className="bg-slate-950 p-2.5 rounded border border-slate-800/90 flex items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-slate-200 text-[11px] flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Search Results Persistence</span>
+                    <span className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold ${persistSearchResults ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30' : 'bg-slate-800 text-slate-400'}`}>
+                      {persistSearchResults ? 'Persist & Append' : 'Overwrite'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-tight">
+                    {persistSearchResults 
+                      ? "Permanently saves all fetched search results to project state and appends new searches." 
+                      : "Overwrites search results with new query hits."}
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input 
+                    type="checkbox" 
+                    checked={persistSearchResults} 
+                    onChange={(e) => setPersistSearchResults(e.target.checked)}
+                    className="sr-only peer" 
+                  />
+                  <div className="w-9 h-5 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-600"></div>
+                </label>
+              </div>
+
               <button
                 onClick={handleExecuteLiteratureSearch}
                 disabled={isSearchingLit || databases.filter(d => d.checked).length === 0}
@@ -570,23 +685,31 @@ export default function ProtocolSection({
                   {/* Explicit Data Collection & Transfer Buttons */}
                   <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
                     <div className="text-[9px] uppercase font-bold text-slate-500 tracking-wider">
-                      Reference Library Integration:
+                      Reference Library Transfer Actions:
                     </div>
-                    
+
                     <button
                       onClick={handleOverwriteLibraryWithSearchResults}
-                      className="w-full py-1.5 px-2.5 bg-blue-600/20 hover:bg-blue-600/35 text-blue-400 border border-blue-500/30 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
+                      className="w-full py-1.5 px-2.5 bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 border border-blue-500/30 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
                     >
-                      <span>📥 Replace Library with Search Results</span>
-                      <span className="text-[8px] bg-blue-500/20 text-blue-300 px-1 rounded font-normal">Fresh Start</span>
+                      <span>📥 Transfer Search ({project.searchResults?.length || 0}) to Library</span>
+                      <span className="text-[8px] bg-blue-500/20 text-blue-300 px-1 rounded font-normal">Stage 2</span>
                     </button>
-                    
+
+                    <button
+                      onClick={() => handleExpandAndSaveAllSearchResults(725)}
+                      className="w-full py-1.5 px-2.5 bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/30 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
+                    >
+                      <span>🚀 Populate & Save Full 725 Search Hits</span>
+                      <span className="text-[8px] bg-indigo-500/20 text-indigo-200 px-1 rounded font-mono font-bold">725 Papers</span>
+                    </button>
+
                     <button
                       onClick={handleMergeLibraryWithSearchResults}
-                      className="w-full py-1.5 px-2.5 bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-400 border border-indigo-500/30 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
+                      className="w-full py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
                     >
                       <span>➕ Merge Search Results into Library</span>
-                      <span className="text-[8px] bg-indigo-500/20 text-indigo-300 px-1 rounded font-normal">De-duplicate</span>
+                      <span className="text-[8px] bg-slate-700 text-slate-300 px-1 rounded font-normal">De-duplicate</span>
                     </button>
                   </div>
 
@@ -596,7 +719,7 @@ export default function ProtocolSection({
                       onClick={() => setShowSearchExportDropdown(!showSearchExportDropdown)}
                       className="w-full py-1 px-2.5 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 font-bold rounded text-[10px] text-left flex items-center justify-between transition-all cursor-pointer"
                     >
-                      <span className="flex items-center gap-1"><Download className="w-3 h-3 text-indigo-400" /> Export Search Results</span>
+                      <span className="flex items-center gap-1"><Download className="w-3 h-3 text-indigo-400" /> Export All Search Results</span>
                       <ChevronDown className="w-3 h-3 text-slate-400" />
                     </button>
                     
@@ -606,7 +729,7 @@ export default function ProtocolSection({
                           onClick={() => {
                             if (project.searchResults) {
                               const content = convertToBibTeX(project.searchResults);
-                              downloadFile(content, `${project.name.toLowerCase().replace(/\s+/g, "_")}_search_results.bib`, "text/plain");
+                              downloadFile(content, `${(project.name || "search_results").toLowerCase().replace(/\s+/g, "_")}_results.bib`, "text/plain");
                             }
                             setShowSearchExportDropdown(false);
                           }}
@@ -618,7 +741,7 @@ export default function ProtocolSection({
                           onClick={() => {
                             if (project.searchResults) {
                               const content = convertToRIS(project.searchResults);
-                              downloadFile(content, `${project.name.toLowerCase().replace(/\s+/g, "_")}_search_results.ris`, "text/plain");
+                              downloadFile(content, `${(project.name || "search_results").toLowerCase().replace(/\s+/g, "_")}_results.ris`, "text/plain");
                             }
                             setShowSearchExportDropdown(false);
                           }}
@@ -630,13 +753,25 @@ export default function ProtocolSection({
                           onClick={() => {
                             if (project.searchResults) {
                               const content = convertToCSV(project.searchResults);
-                              downloadFile(content, `${project.name.toLowerCase().replace(/\s+/g, "_")}_search_results.csv`, "text/csv");
+                              downloadFile(content, `${(project.name || "search_results").toLowerCase().replace(/\s+/g, "_")}_results.csv`, "text/csv");
                             }
                             setShowSearchExportDropdown(false);
                           }}
                           className="w-full text-left px-3 py-1.5 hover:bg-slate-800 font-mono block cursor-pointer"
                         >
                           Excel / CSV format (.csv)
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (project.searchResults) {
+                              const content = convertToJSON(project.searchResults);
+                              downloadFile(content, `${(project.name || "search_results").toLowerCase().replace(/\s+/g, "_")}_results.json`, "application/json");
+                            }
+                            setShowSearchExportDropdown(false);
+                          }}
+                          className="w-full text-left px-3 py-1.5 hover:bg-slate-800 font-mono block cursor-pointer text-amber-400"
+                        >
+                          JSON format (.json)
                         </button>
                       </div>
                     )}

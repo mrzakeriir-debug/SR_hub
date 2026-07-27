@@ -66,6 +66,32 @@ export function convertToCSV(papers: Paper[]): string {
   return csvContent;
 }
 
+export function convertToJSON(papers: Paper[]): string {
+  return JSON.stringify(papers, null, 2);
+}
+
+export function convertExtractionToCSV(papers: Paper[], fields: { id: string; name: string }[]): string {
+  const headers = ["Paper Title", "Authors", "Year", "Journal", "DOI", ...fields.map(f => f.name)];
+  const rows = papers.map(p => [
+    p.title,
+    p.authors,
+    p.year,
+    p.journal,
+    p.doi || "",
+    ...fields.map(f => p.extractedData?.[f.name] || "Not Extracted")
+  ]);
+
+  const escapeCSV = (val: string) => {
+    const escaped = (val || "").replace(/"/g, '""');
+    return `"${escaped}"`;
+  };
+
+  return [
+    headers.map(escapeCSV).join(","),
+    ...rows.map(row => row.map(escapeCSV).join(","))
+  ].join("\n");
+}
+
 export function downloadFile(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

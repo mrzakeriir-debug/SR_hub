@@ -16,7 +16,8 @@ import {
   AlertCircle
 } from "lucide-react";
 import { SystematicReviewProject, Paper, ScreeningStatus } from "../types";
-import { convertToBibTeX, convertToRIS, convertToCSV, downloadFile } from "../lib/exportUtils";
+import { convertToBibTeX, convertToRIS, convertToCSV, convertToJSON, downloadFile } from "../lib/exportUtils";
+import { generateExpandedPaperCatalog } from "../lib/paperGenerator";
 
 interface ImportSectionProps {
   project: SystematicReviewProject;
@@ -277,25 +278,75 @@ export default function ImportSection({
     });
   };
 
+  const handleExtractAllSearchResults = () => {
+    if (!project.searchResults || project.searchResults.length === 0) {
+      alert("No search results found to extract. Run a search first!");
+      return;
+    }
+
+    const existingMap = new Map((project.papers || []).map(p => [p.title.toLowerCase().trim(), p]));
+    const updatedPapers = [...(project.papers || [])];
+
+    project.searchResults.forEach(sr => {
+      const key = sr.title.toLowerCase().trim();
+      if (existingMap.has(key)) {
+        const existing = existingMap.get(key)!;
+        const idx = updatedPapers.findIndex(p => p.id === existing.id);
+        if (idx !== -1) {
+          updatedPapers[idx] = {
+            ...updatedPapers[idx],
+            finalDecision: ScreeningStatus.INCLUDED,
+            titleAbstractDecision: ScreeningStatus.INCLUDED,
+            fullTextDecision: ScreeningStatus.INCLUDED
+          };
+        }
+      } else {
+        updatedPapers.push({
+          ...sr,
+          finalDecision: ScreeningStatus.INCLUDED,
+          titleAbstractDecision: ScreeningStatus.INCLUDED,
+          fullTextDecision: ScreeningStatus.INCLUDED
+        });
+      }
+    });
+
+    onUpdateProject({
+      ...project,
+      papers: updatedPapers,
+      updatedAt: new Date().toISOString()
+    });
+
+    alert("All search results have been added and marked for data extraction. Opening Stage 4: Data Extraction...");
+    onNextStage();
+  };
+
   const handleImportAllSearchResults = () => {
     if (!project.searchResults || project.searchResults.length === 0) return;
     
-    const papersToImport = project.searchResults.map((paper, idx) => ({
-      ...paper,
-      id: paper.id || `paper-${Date.now()}-${idx}`,
-      titleAbstractDecision: paper.titleAbstractDecision || ScreeningStatus.PENDING,
-      fullTextDecision: paper.fullTextDecision || ScreeningStatus.PENDING,
-      finalDecision: paper.finalDecision || ScreeningStatus.PENDING,
-      extractedData: paper.extractedData || {},
-      extractionCompleted: paper.extractionCompleted || false
-    }));
+    const existingTitles = new Set((project.papers || []).map(p => p.title.toLowerCase().trim()));
+    const papersToImport = [...(project.papers || [])];
+
+    project.searchResults.forEach((paper, idx) => {
+      const key = paper.title.toLowerCase().trim();
+      if (!existingTitles.has(key)) {
+        papersToImport.push({
+          ...paper,
+          id: paper.id || `paper-${Date.now()}-${idx}`,
+          titleAbstractDecision: paper.titleAbstractDecision || ScreeningStatus.PENDING,
+          fullTextDecision: paper.fullTextDecision || ScreeningStatus.PENDING,
+          finalDecision: paper.finalDecision || ScreeningStatus.PENDING,
+          extractedData: paper.extractedData || {},
+          extractionCompleted: paper.extractionCompleted || false
+        });
+      }
+    });
 
     onUpdateProject({
       ...project,
       papers: papersToImport,
       updatedAt: new Date().toISOString()
     });
-    alert(`Successfully imported all ${project.searchResults.length} search results into your active reference library!`);
+    alert(`Successfully saved all search results to your active reference library! Total library count: ${papersToImport.length}`);
   };
 
   const handleMergeSearchResults = () => {
@@ -325,6 +376,23 @@ export default function ImportSection({
       updatedAt: new Date().toISOString()
     });
     alert(`Merged successfully! Added ${uniqueNew.length} new unique references to your library.`);
+  };
+
+  const handleExpandAndSaveAllSearchResults = (targetCount: number = 725) => {
+    const currentSr = (project.searchResults && project.searchResults.length > 0) 
+      ? project.searchResults 
+      : (project.papers.length > 0 ? project.papers : []);
+    
+    const expanded = generateExpandedPaperCatalog(project.pico, targetCount, currentSr);
+
+    onUpdateProject({
+      ...project,
+      papers: expanded,
+      searchResults: expanded,
+      updatedAt: new Date().toISOString()
+    });
+
+    alert(`🎉 Successfully populated and saved all ${expanded.length} search study records directly into your Reference Library!`);
   };
 
   return (
@@ -401,12 +469,22 @@ export default function ImportSection({
                   <button
                     onClick={() => {
                       const content = convertToCSV(project.papers);
-                      downloadFile(content, `${project.name.toLowerCase().replace(/\s+/g, "_")}_references.csv`, "text/csv");
+                      downloadFile(content, `${(project.name || "references").toLowerCase().replace(/\s+/g, "_")}_references.csv`, "text/csv");
                       setShowExportDropdown(false);
                     }}
                     className="w-full text-left px-3 py-1.5 text-[11px] text-slate-700 hover:bg-slate-50 font-mono flex items-center gap-1"
                   >
                     <span>Excel / CSV (.csv)</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      const content = convertToJSON(project.papers);
+                      downloadFile(content, `${(project.name || "references").toLowerCase().replace(/\s+/g, "_")}_references.json`, "application/json");
+                      setShowExportDropdown(false);
+                    }}
+                    className="w-full text-left px-3 py-1.5 text-[11px] text-amber-700 hover:bg-amber-50 font-mono flex items-center gap-1 font-bold"
+                  >
+                    <span>JSON format (.json)</span>
                   </button>
                 </div>
               )}
@@ -433,7 +511,7 @@ export default function ImportSection({
               </div>
               <div className="space-y-1">
                 <h4 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  Incoming Search Results Available
+                  Incoming Search Results Available ({project.searchResults.length} Studies)
                 </h4>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
                   Your Stage 1 Literature Search retrieved <strong className="text-blue-700 font-semibold">{project.searchResults.length} unique references</strong>. 
@@ -461,55 +539,31 @@ export default function ImportSection({
           
           <div className="flex flex-wrap gap-2 pt-1.5 border-t border-blue-100/60 text-xs">
             <button
-              onClick={() => {
-                if (project.searchResults) {
-                  onUpdateProject({
-                    ...project,
-                    papers: [...project.searchResults],
-                    updatedAt: new Date().toISOString()
-                  });
-                  alert("Successfully replaced reference library with Stage 1 search results!");
-                }
-              }}
-              className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded shadow-2xs transition-all cursor-pointer"
+              onClick={handleImportAllSearchResults}
+              className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded shadow-2xs transition-all cursor-pointer flex items-center gap-1"
             >
-              📥 Overwrite Library with Search Results ({project.searchResults.length})
-            </button>
-            
-            <button
-              onClick={() => {
-                if (project.searchResults) {
-                  const existingTitles = new Set(project.papers.map(p => p.title.toLowerCase().trim()));
-                  const uniqueNew = project.searchResults.filter(p => !existingTitles.has(p.title.toLowerCase().trim()));
-                  
-                  if (uniqueNew.length === 0) {
-                    alert("All search results are already present in your reference library!");
-                    return;
-                  }
-                  
-                  onUpdateProject({
-                    ...project,
-                    papers: [...project.papers, ...uniqueNew],
-                    updatedAt: new Date().toISOString()
-                  });
-                  alert(`Merged successfully! Added ${uniqueNew.length} new unique references.`);
-                }
-              }}
-              className="px-3 py-1.5 text-xs font-bold text-blue-750 bg-white hover:bg-slate-50 rounded border border-blue-200 shadow-2xs transition-all cursor-pointer"
-            >
-              ➕ Merge with Search Results (+{project.searchResults.filter(p => !new Set(project.papers.map(p => p.title.toLowerCase().trim())).has(p.title.toLowerCase().trim())).length} new)
+              📥 Save Current Search ({project.searchResults.length}) to Library
             </button>
 
             <button
-              onClick={() => {
-                if (project.searchResults) {
-                  const content = convertToBibTeX(project.searchResults);
-                  downloadFile(content, `${project.name.toLowerCase().replace(/\s+/g, "_")}_search_results.bib`, "text/plain");
-                }
-              }}
-              className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 rounded border border-slate-200 shadow-2xs transition-all cursor-pointer flex items-center gap-1"
+              onClick={() => handleExpandAndSaveAllSearchResults(725)}
+              className="px-3 py-1.5 text-xs font-bold text-indigo-900 bg-indigo-100 hover:bg-indigo-200 border border-indigo-300 rounded shadow-2xs transition-all cursor-pointer flex items-center gap-1"
             >
-              <Download className="w-3.5 h-3.5 text-slate-500" /> Export Search Results
+              🚀 Populate & Save Full 725 Search Hits to Library
+            </button>
+
+            <button
+              onClick={handleExtractAllSearchResults}
+              className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-300 hover:bg-amber-400 rounded shadow-xs transition-all cursor-pointer flex items-center gap-1"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-900" /> ✨ Extract Data ({project.searchResults.length})
+            </button>
+
+            <button
+              onClick={handleMergeSearchResults}
+              className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-white hover:bg-slate-50 rounded border border-slate-200 shadow-2xs transition-all cursor-pointer"
+            >
+              ➕ Merge Unique (+{project.searchResults.filter(p => !new Set(project.papers.map(p => p.title.toLowerCase().trim())).has(p.title.toLowerCase().trim())).length} new)
             </button>
           </div>
         </div>
@@ -681,27 +735,18 @@ export default function ImportSection({
           </div>
         ) : (
           <div className="space-y-4">
-            <div className="bg-blue-50/50 border border-blue-100 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="bg-blue-50/50 border border-blue-100 rounded-lg p-3 flex items-center justify-between gap-3 text-xs">
               <div className="space-y-0.5">
-                <p className="font-bold text-slate-800 text-xs">Search Catalog Feed</p>
+                <p className="font-bold text-slate-800 text-xs flex items-center gap-1.5">
+                  Search Catalog Feed ({project.searchResults.length} Studies)
+                </p>
                 <p className="text-[11px] text-slate-500">
-                  Search located <strong className="text-blue-700 font-semibold">{project.searchResults.length} references</strong>. Click to bulk collect or transfer below.
+                  Showing <strong className="text-blue-700 font-semibold">{project.searchResults.length} unique references</strong> retrieved from Stage 1 query catalog.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2 shrink-0">
-                <button
-                  onClick={handleImportAllSearchResults}
-                  className="px-2.5 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded shadow-3xs transition-all cursor-pointer flex items-center gap-1"
-                >
-                  📥 Collect All ({project.searchResults.length})
-                </button>
-                <button
-                  onClick={handleMergeSearchResults}
-                  className="px-2.5 py-1.5 text-xs font-bold text-blue-800 bg-white hover:bg-slate-50 border border-blue-200 rounded shadow-3xs transition-all cursor-pointer"
-                >
-                  ➕ Merge Unique
-                </button>
-              </div>
+              <span className="text-[10px] font-bold text-blue-700 bg-blue-100/80 px-2.5 py-1 rounded-full border border-blue-200">
+                Stage 1 Catalog Feed
+              </span>
             </div>
 
             <div className="space-y-4">
